@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="UTF-8">
+<title>Session Profile</title>
+
+{% load static %}
+<link rel="stylesheet" href="{% static 'main/style.css' %}">
+
+<style>
+.panel{margin-bottom:20px;}
+.details-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:16px;}
+.metric{margin-bottom:12px;}
+.metric-header{display:flex;justify-content:space-between;font-size:14px;}
+.bar{height:8px;background:#1e293b;border-radius:4px;margin-top:4px;}
+.bar-fill{height:100%;background:#3498db;border-radius:4px;}
+.circadian-container{margin-top:10px;}
+.circadian{display:flex;align-items:flex-end;gap:2px;}
+.circadian-bar{width:10px;background:rgba(255,255,255,0.08);display:flex;flex-direction:column-reverse;}
+.circadian-fill{width:100%;background:#3498db;}
+.circadian-labels{display:flex;justify-content:space-between;margin-top:4px;font-size:10px;}
+</style>
+
+</head>
+
+<body>
+
+<header class="topbar">
+<div class="logo">🛰 Proxy Monitor</div>
+<div class="topbar-right">
+<span class="live-indicator"></span>
+<span>ANALYSIS</span>
+</div>
+</header>
+
+<div class="container">
+
+<h1>📡 {{ data.ip }}</h1>
+<p class="subtitle">Поведінковий профіль сесії</p>
+
+<div class="details-grid">
+
+<!-- Host -->
+<div class="panel">
+<h2>Host</h2>
+<div class="metric">
+<div class="metric-header"><span>Host entropy</span><span>{{ data.host_entropy }}</span></div>
+<div class="bar"><div class="bar-fill" style="width:{{ data.host_entropy|floatformat:2 }}00%"></div></div>
+</div>
+<div class="metric">
+<div class="metric-header"><span>Unique hosts</span><span>{{ data.num_unique_hosts }}</span></div>
+</div>
+</div>
+
+<!-- User-Agent -->
+<div class="panel">
+<h2>User-Agent</h2>
+<div class="metric">
+<div class="metric-header"><span>UA entropy</span><span>{{ data.ua_entropy }}</span></div>
+<div class="bar"><div class="bar-fill" style="width:{{ data.ua_entropy|floatformat:2 }}00%"></div></div>
+</div>
+<div class="metric">
+<div class="metric-header"><span>Unique UA</span><span>{{ data.num_unique_ua }}</span></div>
+</div>
+</div>
+
+<!-- URI -->
+<div class="panel">
+<h2>URI</h2>
+<div class="metric">
+<div class="metric-header"><span>URI entropy</span><span>{{ data.uri_entropy }}</span></div>
+<div class="bar"><div class="bar-fill" style="width:{{ data.uri_entropy|floatformat:2 }}00%"></div></div>
+</div>
+<div class="metric">
+<div class="metric-header"><span>Unique URI</span><span>{{ data.num_unique_uris }}</span></div>
+</div>
+</div>
+
+<!-- Language -->
+<div class="panel">
+<h2>Language</h2>
+<div class="metric">
+<div class="metric-header"><span>Lang entropy</span><span>{{ data.lang_entropy }}</span></div>
+<div class="bar"><div class="bar-fill" style="width:{{ data.lang_entropy|floatformat:2 }}00%"></div></div>
+</div>
+<div class="metric">
+<div class="metric-header"><span>Unique Lang</span><span>{{ data.num_unique_langs }}</span></div>
+</div>
+</div>
+
+<!-- HTTP Methods -->
+<div class="panel">
+<h2>HTTP Methods</h2>
+{% for method, value in data.fmethod.items %}
+<div class="metric">
+<div class="metric-header"><span>{{ method }}</span><span>{{ value|floatformat:2 }}</span></div>
+<div class="bar"><div class="bar-fill" style="width:{{ value|floatformat:2 }}00%"></div></div>
+</div>
+{% endfor %}
+</div>
+
+<!-- Content Length -->
+<div class="panel">
+<h2>Content Length</h2>
+<div class="metric">
+<div class="metric-header"><span>Average</span><span>{{ data.flen.0 }}</span></div>
+<div class="bar"><div class="bar-fill" style="width:{{ data.flen.0|floatformat:2 }}%"></div></div>
+</div>
+<div class="metric">
+<div class="metric-header"><span>σ</span><span>{{ data.flen.1 }}</span></div>
+</div>
+<div class="metric">
+<div class="metric-header"><span>Max</span><span>{{ data.flen.2 }}</span></div>
+</div>
+<div class="metric">
+<div class="metric-header"><span>Min</span><span>{{ data.flen.3 }}</span></div>
+</div>
+</div>
+
+<!-- Circadian -->
+<div class="panel wide">
+<h2>Добова активність (UTC+0)</h2>
+<div class="circadian-container">
+<div class="circadian">
+{% for v in data.fcircadian_scaled %}
+  <div class="circadian-bar">
+    <div class="circadian-fill" style="height:{{ v|floatformat:2 }}%"></div>
+  </div>
+{% endfor %}
+</div>
+<div class="circadian-labels">
+{% for i in data.fcircadian|length|make_list %}
+<span>{{ forloop.counter0 }}</span>
+{% endfor %}
+</div>
+</div>
+</div>
+
+</div>
+</div>
+
+</body>
+</html>

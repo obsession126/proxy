@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="UTF-8">
+<title>Proxy Monitor</title>
+
+{% load static %}
+<link rel="stylesheet" href="{% static 'main/style.css' %}">
+
+</head>
+
+<body>
+
+<header class="topbar">
+    <div class="logo">🛰 Proxy Monitor</div>
+
+    <div class="topbar-right">
+        <span class="live-indicator"></span>
+        <span>LIVE</span>
+    </div>
+</header>
+
+
+<div class="container">
+
+<h1>🌐 Proxy Activity Dashboard</h1>
+<p class="subtitle">Активність користувачів через проксі</p>
+
+<div class="ip-grid">
+
+{% for s in sessions %}
+
+<div class="ip-card" onclick="window.location='/session/{{s.id}}/'">
+
+    <div class="ip-header">
+        <span class="status {{ s.status }}"></span>
+        <span class="ip">{{ s.ip }}</span>
+    </div>
+
+    <div class="meta">
+
+        <div class="meta-row">
+            <span class="label">Session ID</span>
+            <span class="value">{{ s.id }}</span>
+        </div>
+
+        <div class="meta-row">
+            <span class="label">Events</span>
+            <span class="value">{{ s.events }}</span>
+        </div>
+
+        <div class="meta-row">
+            <span class="label">Status</span>
+            <span class="value {{ s.status }}">{{ s.status }}</span>
+        </div>
+
+    </div>
+
+</div>
+
+{% endfor %}
+
+</div>
+
+</div>
+
+</body>
+</html>
