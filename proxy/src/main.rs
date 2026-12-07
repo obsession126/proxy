@@ -1,17 +1,18 @@
-use hyper::{Body, Client, Method, Request, Response, Uri};
+use hyper::server::conn::AddrStream;
 use hyper::server::Server;
 use hyper::service::{make_service_fn, service_fn};
-use hyper::server::conn::AddrStream;
+use hyper::{Body, Client, Method, Request, Response, Uri};
 
-use tokio::net::TcpStream;
 use tokio::io::copy_bidirectional;
+use tokio::net::TcpStream;
 
-use chrono::{DateTime, Utc, Local, Datelike};
-use sqlx::PgPool;
-use std::{convert::Infallible, net::SocketAddr};
-use redis::AsyncCommands;
-use serde_json::json;
+use chrono::{DateTime, Local, SecondsFormat, Utc};
 use dotenvy::dotenv;
+use std::convert::Infallible;
+use std::time::Instant;
+
+const TELEMETRY_STREAM: &str = "proxy:telemetry:v1";
+const INTERNAL_REQUEST_HEADER: &str = "x-session-guard-internal";
 
 fn log_line(msg: &str) {
     let now = Local::now().format("%Y-%m-%d %H:%M:%S");
@@ -22,57 +23,53 @@ fn log_line(msg: &str) {
 async fn main() {
     dotenv().ok();
 
-    let db_url = std::env::var("DATABASE_URL").expect("DATABASE_URL not set");
-    let db = PgPool::connect(&db_url).await.expect("DB connect failed");
-
     let redis_url = std::env::var("REDIS_URL").unwrap_or("redis://127.0.0.1/".into());
     let redis_client = redis::Client::open(redis_url).expect("Invalid Redis URL");
 
     let addr = ([127, 0, 0, 1], 8080).into();
 
-    let make_service = make_service_fn(move |conn: &AddrStream| {
-        let remote_addr = conn.remote_addr();
-        let db = db.clone();
+    let make_service = make_service_fn(move |_conn: &AddrStream| {
         let redis_client = redis_client.clone();
         async move {
             Ok::<_, Infallible>(service_fn(move |req: Request<Body>| {
-                let db = db.clone();
-                let remote_addr = remote_addr;
                 let redis_client = redis_client.clone();
                 async move {
-                    let mut redis_conn = redis_client
-                        .get_multiplexed_async_connection()
-                        .await
-                        .expect("Redis connection failed");
-                    proxy(req, db, &mut redis_conn, remote_addr).await
+                    match redis_client.get_multiplexed_async_connection().await {
+                        Ok(mut redis_conn) => proxy(req, &mut redis_conn).await,
+                        Err(error) => {
+                            log_line(&format!("Redis connection failed: {}", error));
+                            Ok(Response::builder()
+                                .status(503)
+                                .body(Body::from("Telemetry store unavailable"))
+                                .unwrap())
+                        }
+                    }
                 }
             }))
         }
     });
 
     println!("Proxy listening on http://{}", addr);
-    Server::bind(&addr)
-        .serve(make_service)
-        .await
-        .unwrap();
+    Server::bind(&addr).serve(make_service).await.unwrap();
 }
-
 
 async fn proxy(
     req: Request<Body>,
-    db: PgPool,
     redis_conn: &mut redis::aio::MultiplexedConnection,
-    remote_addr: SocketAddr,
 ) -> Result<Response<Body>, Infallible> {
-    let client_ip = req.headers()
-        .get("x-forwarded-for")
-        .and_then(|h| h.to_str().ok())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| remote_addr.ip().to_string());
+    let request_started = Instant::now();
+    let timestamp: DateTime<Utc> = Utc::now();
+    let timestamp_text = timestamp.to_rfc3339_opts(SecondsFormat::Millis, true);
+    let internal_request = req
+        .headers()
+        .get(INTERNAL_REQUEST_HEADER)
+        .and_then(|value| value.to_str().ok())
+        == Some("1");
     let host = req
         .headers()
         .get("host")
         .and_then(|h: &hyper::header::HeaderValue| h.to_str().ok())
+        .or_else(|| req.uri().authority().map(|authority| authority.as_str()))
         .unwrap_or("-")
         .to_string();
     let ua = req
@@ -81,65 +78,44 @@ async fn proxy(
         .and_then(|v: &hyper::header::HeaderValue| v.to_str().ok())
         .unwrap_or("-")
         .to_string();
-    let len = req
+    let declared_content_length = req
         .headers()
         .get("content-length")
         .and_then(|s: &hyper::header::HeaderValue| s.to_str().ok())
-        .and_then(|s| s.parse::<i32>().ok())
-        .unwrap_or(0);
-
-    let timestamp: DateTime<Utc> = Utc::now();
-    let date_key = Local::now().format("%Y-%m-%d").to_string();
-
-    log_line(&format!(
-        "HTTP {} {} {} | Host={} | UA=\"{}\" | Len={}",
-        client_ip,
-        req.method(),
-        req.uri(),
-        host,
-        ua,
-        len
-    ));
-
-    let log_key = format!("logs:{}:{}", date_key, client_ip);
+        .and_then(|s| s.parse::<i64>().ok())
+        .filter(|length| *length >= 0);
     let accept_language = req
         .headers()
         .get("accept-language")
         .and_then(|h| h.to_str().ok())
-        .unwrap_or("-");
+        .unwrap_or("-")
+        .to_string();
 
-    let _: () = redis_conn
-        .rpush(
-            &log_key,
-            json!({
-                "timestamp": timestamp.to_rfc3339(),
-                "method": req.method().as_str(),
-                "uri": req.uri().to_string(),
-                "host": host,
-                "user_agent": ua,
-                "content_length": len,
-
-                "client_ip": client_ip,
-                "accept_language": accept_language,
-                "remote_addr": remote_addr.ip().to_string()
-            })
-            .to_string(),
-        )
-        .await
-        .unwrap();
-    let _: () = redis_conn.expire(&log_key, 31 * 24 * 60 * 60).await.unwrap();
-
-    
-    let method_stat = format!("stats:{}:method:{}:{}", date_key, req.method(), client_ip);
-    let host_stat = format!("stats:{}:host:{}:{}", date_key, host, client_ip);
-
-    let _: () = redis_conn.incr(&method_stat, 1).await.unwrap();
-    let _: () = redis_conn.incr(&host_stat, 1).await.unwrap();
-    let _: () = redis_conn.expire(&method_stat, 31 * 24 * 60 * 60).await.unwrap();
-    let _: () = redis_conn.expire(&host_stat, 31 * 24 * 60 * 60).await.unwrap();
+    let method = req.method().as_str().to_string();
+    let uri_path = if req.method() == Method::CONNECT {
+        String::new()
+    } else {
+        req.uri().path().to_string()
+    };
 
     if req.method() == Method::CONNECT {
-        return handle_connect(req, client_ip).await;
+        let response = handle_connect(req).await?;
+        if !internal_request {
+            record_telemetry(
+                redis_conn,
+                &timestamp_text,
+                &method,
+                &uri_path,
+                &host,
+                declared_content_length,
+                &ua,
+                &accept_language,
+                request_started.elapsed().as_millis().min(u64::MAX as u128) as u64,
+                response.status().as_u16(),
+            )
+            .await;
+        }
+        return Ok(response);
     }
 
     let client = Client::new();
@@ -162,29 +138,88 @@ async fn proxy(
 
     let mut new_req = Request::builder().method(req.method()).uri(uri);
     for (k, v) in req.headers() {
-        new_req = new_req.header(k, v);
+        if k.as_str() != INTERNAL_REQUEST_HEADER {
+            new_req = new_req.header(k, v);
+        }
     }
     let new_req = new_req.body(req.into_body()).unwrap();
 
-    match client.request(new_req).await {
-        Ok(resp) => Ok(resp),
+    let response = match client.request(new_req).await {
+        Ok(resp) => resp,
         Err(e) => {
             log_line(&format!("HTTP error: {}", e));
-            Ok(Response::builder()
+            Response::builder()
                 .status(502)
                 .body(Body::from("Bad Gateway"))
-                .unwrap())
+                .unwrap()
         }
+    };
+    if !internal_request {
+        record_telemetry(
+            redis_conn,
+            &timestamp_text,
+            &method,
+            &uri_path,
+            &host,
+            declared_content_length,
+            &ua,
+            &accept_language,
+            request_started.elapsed().as_millis().min(u64::MAX as u128) as u64,
+            response.status().as_u16(),
+        )
+        .await;
+    }
+    Ok(response)
+}
+
+async fn record_telemetry(
+    redis_conn: &mut redis::aio::MultiplexedConnection,
+    timestamp: &str,
+    method: &str,
+    uri: &str,
+    host: &str,
+    content_length: Option<i64>,
+    user_agent: &str,
+    accept_language: &str,
+    duration_ms: u64,
+    status: u16,
+) {
+    let content_length_value = content_length.map_or_else(String::new, |length| length.to_string());
+    let result: redis::RedisResult<String> = redis::cmd("XADD")
+        .arg(TELEMETRY_STREAM)
+        .arg("MAXLEN")
+        .arg("~")
+        .arg(5000)
+        .arg("*")
+        .arg("timestamp")
+        .arg(timestamp)
+        .arg("method")
+        .arg(method)
+        .arg("uri")
+        .arg(uri)
+        .arg("host")
+        .arg(host)
+        .arg("content_length")
+        .arg(content_length_value)
+        .arg("user_agent")
+        .arg(user_agent)
+        .arg("accept_language")
+        .arg(accept_language)
+        .arg("duration_ms")
+        .arg(duration_ms)
+        .arg("status")
+        .arg(status)
+        .query_async(redis_conn)
+        .await;
+    if let Err(error) = result {
+        log_line(&format!("Live telemetry write failed: {}", error));
     }
 }
 
-async fn handle_connect(
-    req: Request<Body>,
-    client_ip: String,
-) -> Result<Response<Body>, Infallible> {
+async fn handle_connect(req: Request<Body>) -> Result<Response<Body>, Infallible> {
     let authority = req.uri().authority().unwrap().to_string();
     let start = std::time::Instant::now();
-    log_line(&format!("HTTPS CONNECT {} from {}", authority, client_ip));
+    log_line(&format!("HTTPS CONNECT {}", authority));
 
     let mut server = match TcpStream::connect(&authority).await {
         Ok(s) => s,

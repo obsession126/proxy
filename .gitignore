@@ -1,13 +1,36 @@
-venv/
-.pylintrc
+# Python
 __pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+ENV/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
 
-.vscode
-.idea
-.env
-django.log
-security.log
-
-db.sqlite3
+# Django and local data
+*.sqlite3
+*.db
 media/
-debug.log
+staticfiles/
+*.log
+
+# Local environment and secrets
+**/.env
+**/.env.*
+!**/.env.example
+!**/.env.sample
+*.pem
+*.key
+
+# Rust build output
+target/
+
+# Editors and operating systems
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

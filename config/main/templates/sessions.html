@@ -1,68 +1,159 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="uk">
 <head>
-<meta charset="UTF-8">
-<title>Proxy Monitor</title>
-
-{% load static %}
-<link rel="stylesheet" href="{% static 'main/style.css' %}">
-
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#0b0f17">
+    <title>Live Proxy Telemetry | Session Guard</title>
+    {% load static %}
+    <link rel="stylesheet" href="{% static 'main/style.css' %}?v=5">
+    <script defer src="{% static 'main/dashboard.js' %}?v=5"></script>
 </head>
-
 <body>
+    <header class="topbar">
+        <a class="brand" href="/" aria-label="Session Guard live telemetry">
+            <span class="brand-mark" aria-hidden="true">SG</span>
+            <span><strong>SESSION GUARD</strong><small>LIVE PROXY TELEMETRY</small></span>
+        </a>
+        <div class="topbar-meta">
+            <span class="proxy-target">RUST PROXY <b>127.0.0.1:8080</b></span>
+            <span class="connection-state" id="connection-state"><i></i><span>ПІДКЛЮЧЕННЯ ДО REDIS</span></span>
+        </div>
+    </header>
 
-<header class="topbar">
-    <div class="logo">🛰 Proxy Monitor</div>
+    <main class="shell">
+        <section class="page-heading">
+            <div>
+                <div class="eyebrow"><span class="eyebrow-line"></span> LIVE SESSION PROFILE</div>
+                <h1>Поведінка запитів у реальному часі</h1>
+                <p class="page-subtitle">Живі метадані з Redis Stream, записані Rust-проксі. Профіль агрегує видимі запити цього проксі-вікна й не ідентифікує окремих клієнтів.</p>
+            </div>
+            <button class="button button-quiet" id="reset-session" type="button" disabled>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11a8 8 0 1 1 2.3 5.7M4 5v6h6"/></svg>
+                Скинути сесію / Новий тест
+            </button>
+        </section>
 
-    <div class="topbar-right">
-        <span class="live-indicator"></span>
-        <span>LIVE</span>
-    </div>
-</header>
+        <section class="privacy-strip" aria-label="Межі збору даних">
+            <span class="privacy-item"><i class="privacy-check"></i> PAYLOAD: <strong>NOT CAPTURED</strong></span>
+            <span class="privacy-divider"></span>
+            <span class="privacy-item"><i class="privacy-check"></i> TLS: <strong>NOT DECRYPTED</strong></span>
+            <span class="privacy-divider"></span>
+            <span class="privacy-item"><i class="privacy-check"></i> IP: <strong>NOT COLLECTED</strong></span>
+            <span class="privacy-note">CONNECT показує лише адресу тунелю; URL усередині TLS недоступний.</span>
+        </section>
 
-
-<div class="container">
-
-<h1>🌐 Proxy Activity Dashboard</h1>
-<p class="subtitle">Активність користувачів через проксі</p>
-
-<div class="ip-grid">
-
-{% for s in sessions %}
-
-<div class="ip-card" onclick="window.location='/session/{{s.id}}/'">
-
-    <div class="ip-header">
-        <span class="status {{ s.status }}"></span>
-        <span class="ip">{{ s.ip }}</span>
-    </div>
-
-    <div class="meta">
-
-        <div class="meta-row">
-            <span class="label">Session ID</span>
-            <span class="value">{{ s.id }}</span>
+        <div class="source-error" id="source-error" role="alert" hidden></div>
+        <div class="source-error" id="truncation-note" role="status" hidden>Відображаються лише останні записи, доступні в обмеженому Redis Stream; вимірювання можуть охоплювати не все вікно.</div>
+        <div class="waiting-banner" id="waiting-banner" role="status" hidden>
+            <span class="waiting-dot"></span>
+            <span><strong>0 подій</strong> <span> / Очікування трафіку з проксі…</span></span>
         </div>
 
-        <div class="meta-row">
-            <span class="label">Events</span>
-            <span class="value">{{ s.events }}</span>
-        </div>
+        <section class="metrics-grid" aria-label="Обчислені характеристики поточного потоку">
+            <article class="metric-card metric-count">
+                <span class="metric-label">ЗАПИТИ У ВІКНІ</span>
+                <strong class="metric-value" id="request-count">—</strong>
+                <span class="metric-foot" id="window-label">останні 15 хвилин</span>
+            </article>
+            <article class="metric-card">
+                <span class="metric-label">ТРИВАЛІСТЬ ПРОФІЛЮ</span>
+                <strong class="metric-value" id="session-duration">—</strong>
+                <span class="metric-foot">від першої події</span>
+            </article>
+            <article class="metric-card">
+                <span class="metric-label">СЕРЕДНІЙ Δt</span>
+                <strong class="metric-value" id="mean-interval">—</strong>
+                <span class="metric-foot">секунд між запитами</span>
+            </article>
+            <article class="metric-card">
+                <span class="metric-label">σ ІНТЕРВАЛІВ</span>
+                <strong class="metric-value" id="std-interval">—</strong>
+                <span class="metric-foot">стандартне відхилення · сек</span>
+            </article>
+            <article class="metric-card metric-feature">
+                <span class="metric-label">BURSTINESS · B</span>
+                <strong class="metric-value metric-large" id="burstiness">—</strong>
+                <span class="metric-foot">(σ − μ) / (σ + μ)</span>
+            </article>
+            <article class="metric-card">
+                <span class="metric-label">ENTROPY · HOST / URI</span>
+                <strong class="metric-value metric-pair"><span id="host-entropy">—</span><i>/</i><span id="uri-entropy">—</span></strong>
+                <span class="metric-foot">Shannon H · bits</span>
+            </article>
+            <article class="metric-card">
+                <span class="metric-label">УНІКАЛЬНІ HOST</span>
+                <strong class="metric-value" id="unique-hosts">—</strong>
+                <span class="metric-foot">у поточному вікні</span>
+            </article>
+        </section>
 
-        <div class="meta-row">
-            <span class="label">Status</span>
-            <span class="value {{ s.status }}">{{ s.status }}</span>
-        </div>
+        <section class="analysis-grid">
+            <article class="panel interval-panel">
+                <div class="panel-heading">
+                    <div><span class="section-kicker">TEMPORAL FEATURES</span><h2>Інтервали між запитами <span class="mono">Δt</span></h2></div>
+                    <span class="panel-meta" id="interval-count">—</span>
+                </div>
+                <div class="chart-wrap">
+                    <svg class="interval-chart" id="interval-chart" viewBox="0 0 800 220" role="img" aria-label="Графік фактичних інтервалів між запитами">
+                        <g class="chart-grid">
+                            <line x1="52" y1="24" x2="788" y2="24"></line>
+                            <line x1="52" y1="76" x2="788" y2="76"></line>
+                            <line x1="52" y1="128" x2="788" y2="128"></line>
+                            <line x1="52" y1="180" x2="788" y2="180"></line>
+                        </g>
+                        <g id="interval-axis" class="chart-axis"></g>
+                        <polyline id="interval-line" class="interval-line" points=""></polyline>
+                    </svg>
+                    <div class="chart-empty" id="chart-empty">Потрібні щонайменше два реальні запити для розрахунку Δt.</div>
+                </div>
+            </article>
 
-    </div>
+            <article class="panel profile-panel">
+                <div class="panel-heading">
+                    <div><span class="section-kicker">UNSUPERVISED DETECTION</span><h2>Isolation Forest</h2></div>
+                    <span class="panel-meta" id="model-state">BASELINE НЕ НАВЧЕНО</span>
+                </div>
+                <div class="readiness-value"><strong id="baseline-count">0</strong><span> / </span><span id="baseline-minimum">10</span><span> baseline-вікон</span></div>
+                <div class="readiness-track" role="progressbar" aria-label="Зібрані baseline-вікна" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
+                    <i id="baseline-progress"></i>
+                </div>
+                <p class="readiness-copy" id="anomaly-label">Збери baseline із реального звичайного трафіку.</p>
+                <div class="rule-note" id="anomaly-score">Оцінка Isolation Forest — anomaly score, не ймовірність.</div>
+                <button class="button button-quiet baseline-button" id="baseline-action" type="button" disabled>Почати збір baseline</button>
+                <div class="rule-note model-note">IF оцінює останні 30 запитів; baseline-зразок додається кожні 5 запитів. XGBoost потребує реальних мічених даних.</div>
+                <div class="divider"></div>
+                <div class="method-heading"><span>HTTP METHOD</span><span>COUNT / SHARE</span></div>
+                <div class="method-list" id="method-list"><span class="empty-inline">Очікування трафіку</span></div>
+            </article>
 
-</div>
+            <article class="panel circadian-panel">
+                <div class="panel-heading">
+                    <div><span class="section-kicker">TIME DISTRIBUTION</span><h2>Циркадний розподіл</h2></div>
+                    <span class="panel-meta">UTC · 24 ГОДИНИ</span>
+                </div>
+                <div class="circadian-chart" id="circadian-chart" role="img" aria-label="Кількість запитів по годинах UTC"></div>
+                <div class="circadian-labels"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>
+            </article>
 
-{% endfor %}
+            <article class="panel stream-panel">
+                <div class="panel-heading stream-heading">
+                    <div><span class="section-kicker">RUST → REDIS STREAM</span><h2>Останні запити</h2></div>
+                    <span class="panel-meta"><i class="stream-live-dot"></i><span id="last-updated">Очікування</span></span>
+                </div>
+                <div class="table-scroll">
+                    <table class="event-table">
+                        <thead><tr><th>ЧАС</th><th>METHOD</th><th>HOST</th><th>URI PATH</th><th>DECLARED CONTENT-LENGTH (B)</th><th>LATENCY ms</th><th>STATUS</th></tr></thead>
+                        <tbody id="event-rows"><tr><td class="table-empty" colspan="7">Очікування відповіді від Redis Stream…</td></tr></tbody>
+                    </table>
+                </div>
+            </article>
+        </section>
 
-</div>
-
-</div>
-
+        <footer class="page-footer">
+            <span>ДЖЕРЕЛО: Redis Stream <code>proxy:telemetry:v1</code> · polling 750 мс</span>
+            <span>Δt, ентропія, методи та години обчислюються лише зі зчитаних подій.</span>
+        </footer>
+    </main>
 </body>
 </html>

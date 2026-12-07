@@ -1,12 +1,12 @@
 import asyncio
 import json
 import hashlib
-from collections import Counter
 from datetime import datetime, timedelta
 import numpy as np
 import asyncpg
 import redis.asyncio as redis
 import logging
+from config.main.feature_engine import calculate_features
 
 REDIS_URL = "redis://127.0.0.1:6379"
 POSTGRES_DSN = "postgres://postgres:admin@localhost:5433/proxy_logs"
@@ -29,14 +29,6 @@ def smooth(new, old):
     return [alpha*n + (1-alpha)*o for n, o in zip(new, old)]
 
 
-def entropy(counter_list: Counter):
-    arr = np.array(list(counter_list.values()))
-    total = arr.sum()
-    if total == 0: return 0
-    p = arr / total
-    return -np.sum(p * np.log2(p + 1e-9))
-
-
 def jaccard_similarity(set1, set2):
     if not set1 and not set2:
         return 1.0
@@ -54,57 +46,22 @@ def cosine_similarity(vec1, vec2):
 
 
 async def compute_user_vector(logs: list):
-    timestamps = [datetime.fromisoformat(l["timestamp"]) for l in logs]
-    methods = [l["method"] for l in logs]
-    content_lengths = [int(l.get("content_length") or 0) for l in logs]
-    hosts = [l["host"] for l in logs]
-    user_agents = [l["user_agent"] for l in logs]
-    uris = [l["uri"] for l in logs]
-    accept_languages = [l.get("accept_language", "-") for l in logs]
-
-    intervals = np.diff([t.timestamp() for t in timestamps])
-    mu_dt = np.mean(intervals) if len(intervals) > 0 else 0
-    sigma_dt = np.std(intervals) if len(intervals) > 0 else 0
-    burstiness = (sigma_dt - mu_dt) / (sigma_dt + mu_dt) if (sigma_dt + mu_dt) != 0 else 0
-    median_dt = np.median(intervals) if len(intervals) > 0 else 0
-    min_dt = np.min(intervals) if len(intervals) > 0 else 0
-    max_dt = np.max(intervals) if len(intervals) > 0 else 0
-    ftime = [mu_dt, sigma_dt, burstiness, median_dt, min_dt, max_dt]
-
-    hours = [t.hour for t in timestamps]
-    hour_counts = Counter(hours)
-    fcircadian = [hour_counts.get(h, 0) for h in range(24)]
-    fcircadian = [v / sum(fcircadian) for v in fcircadian] if sum(fcircadian) > 0 else [0]*24
-
-    method_counts = Counter(methods)
-    fmethod = [
-        method_counts.get("GET", 0),
-        method_counts.get("POST", 0),
-        method_counts.get("HEAD", 0),
-        method_counts.get("CONNECT", 0),
-    ]
-    fmethod_sum = sum(fmethod)
-    fmethod = [v / fmethod_sum for v in fmethod] if fmethod_sum > 0 else [0]*4
-
-    flen = [
-        np.mean(content_lengths) if content_lengths else 0,
-        np.std(content_lengths) if content_lengths else 0,
-        max(content_lengths) if content_lengths else 0,
-        min(content_lengths) if content_lengths else 0,
-    ]
-
-    vector = ftime + fcircadian + fmethod + flen + [
-        entropy(Counter(hosts)), len(set(hosts)),
-        entropy(Counter(user_agents)), len(set(user_agents)),
-        entropy(Counter(uris)), len(set(uris)),
-        entropy(Counter(accept_languages)), len(set(accept_languages))
-    ]
-
-    return vector, ftime, fcircadian, fmethod, flen, \
-           entropy(Counter(hosts)), len(set(hosts)), \
-           entropy(Counter(user_agents)), len(set(user_agents)), \
-           entropy(Counter(uris)), len(set(uris)), \
-           entropy(Counter(accept_languages)), len(set(accept_languages))
+    features = calculate_features(logs)
+    return (
+        features["vector"],
+        features["ftime"],
+        features["fcircadian"],
+        features["fmethod"],
+        features["flen"],
+        features["host_entropy"],
+        features["num_unique_hosts"],
+        features["ua_entropy"],
+        features["num_unique_ua"],
+        features["uri_entropy"],
+        features["num_unique_uris"],
+        features["lang_entropy"],
+        features["num_unique_langs"],
+    )
 
 
 # --- процесинг ---
